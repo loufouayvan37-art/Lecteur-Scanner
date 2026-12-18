@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direction – Historique des présences</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+:root{font-family:Inter,Arial,sans-serif;color:#172033;background:#f4f6fb}
+*{box-sizing:border-box}body{margin:0;padding:24px 14px 48px}.wrap{max-width:1000px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px}
+h1{margin:0;font-size:clamp(24px,5vw,34px)}.sub{color:#687386;margin:6px 0 0}
+.pill{border-radius:999px;padding:7px 12px;background:#e6f7ed;color:#147a3f;font-size:13px;font-weight:700}
+.card{background:white;border:1px solid #e5e9f1;border-radius:18px;padding:20px;margin:16px 0;box-shadow:0 5px 18px #18294b0a}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+input,button{font:inherit;border-radius:10px;padding:12px 14px}
+input{width:100%;border:1px solid #dce2ec;background:#fff;margin:12px 0}
+button{border:0;background:#2457d6;color:#fff;font-weight:700;cursor:pointer}
+button.secondary{background:#edf1f8;color:#26334a}
+button.danger{background:#fff0f0;color:#b42318}
+button:disabled{opacity:.5;cursor:not-allowed}
+.count,.status,.note{color:#687386;font-size:14px}.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:680px}
+th,td{padding:12px 10px;border-bottom:1px solid #edf0f5;text-align:left;vertical-align:top;font-size:14px}
+th{color:#687386;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+td.content{max-width:560px;overflow-wrap:anywhere}.empty{text-align:center;color:#8791a2;padding:28px 10px}
+@media(max-width:560px){body{padding:16px 10px 32px}.card{padding:15px}header{align-items:flex-start}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><div><h1>Suivi des présences</h1><p class="sub">Historique des passages · Recherche</p></div><span class="pill" id="state">Connexion en attente</span></header>
+<section class="card">
+  <div class="toolbar">
+    <h2 style="margin:0">Historique des lectures</h2>
+    <span class="count" id="count">0 passage</span>
+  </div>
+  <input id="search" type="search" placeholder="Rechercher un nom, une classe ou une filière…">
+  <div class="toolbar">
+    <div class="status" id="status" role="status">Connexion au service…</div>
+    <div class="actions">
+      <button id="exportBtn" type="button">Exporter XLSX</button>
+      <button id="clearBtn" class="danger" type="button">Effacer l'historique</button>
+    </div>
+  </div>
+  <div class="table-wrap" style="margin-top:12px">
+    <table><thead><tr><th>#</th><th>Date</th><th>Heure</th><th>Nom et prénom</th><th>Classe</th><th>Filière</th></tr></thead>
+    <tbody id="historyBody"><tr><td colspan="6" class="empty">Aucune donnée chargée.</td></tr></tbody></table>
+  </div>
+  <p class="note">Actualisation automatique toutes les 10 secondes. L'effacement supprime l'historique partagé dans Google Sheets pour tous les utilisateurs.</p>
+</section>
+</div>
+<script>
+(() => {
+  // IMPORTANT : conserver ici les mêmes valeurs que dans votre fichier actuel.
+  const CLOUD_ENDPOINT = "https://script.google.com/macros/s/AKfycbwzTG_pI6P9Y8Y2H4ag-_qLGXwlLUi-D-eSyiNcAFQvgOzRhetUM0LVggqfO-xH2xiS/exec";
+  const CLOUD_KEY = "La_clé_du_projet_google_sheets";
+  let history = [];
+  let requestInProgress = false;
+  const $ = id => document.getElementById(id);
+
+function analyserContenu(texte) {
+    const t = String(texte ?? "");
+    const p = t.split("|").map(x => x.trim());
+    if (p.length >= 3) return { nom: p[0], classe: p[1], filiere: p.slice(2).join(" | ") };
+    return { nom: t.trim(), classe: "", filiere: "" };
+  }
+
+  function normaliser(r) {
+    if (r.nom !== undefined) {
+      return { date: r.date, heure: r.heure, nom: r.nom, classe: r.classe, filiere: r.filiere, ts: r.timestamp ? new Date(r.timestamp).getTime() : 0 };
+    }
+    const d = new Date(r.timestamp), a = analyserContenu(r.content);
+    return { date: d.toLocaleDateString("fr-FR"), heure: d.toLocaleTimeString("fr-FR"), nom: a.nom, classe: a.classe, filiere: a.filiere, ts: d.getTime() };
+  }
+
+  function afficher() {
+    const q = $("search").value.trim().toLocaleLowerCase("fr");
+    const filtered = history.filter(e => (e.nom + " " + e.classe + " " + e.filiere).toLocaleLowerCase("fr").includes(q));
+    $("count").textContent = `${filtered.length} passage${filtered.length > 1 ? "s" : ""}`;
+    const body = $("historyBody");
+    body.replaceChildren();
+    if (!filtered.length) {
+      const tr = document.createElement("tr"), td = document.createElement("td");
+      td.colSpan = 6; td.className = "empty";
+      td.textContent = history.length ? "Aucun résultat pour cette recherche." : "Aucun passage enregistré.";
+      tr.appendChild(td); body.appendChild(tr); return;
+    }
+    filtered.forEach(entry => {
+      const tr = document.createElement("tr");
+      [entry.id, entry.date, entry.heure, entry.nom, entry.classe, entry.filiere].forEach(v => {
+        const td = document.createElement("td"); td.textContent = v;
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  function appelerService(params, onResult) {
+    if (!CLOUD_ENDPOINT.startsWith("https://script.google.com/")) {
+      $("status").textContent = "Configurez l'URL Google Apps Script dans direction.html.";
+      $("state").textContent = "Configuration requise";
+      return;
+    }
+    const callback = "qrDirectionCallback_" + Date.now() + "_" + Math.floor(Math.random()*100000);
+    let termine = false;
+    const script = document.createElement("script");
+    const nettoyer = () => {
+      if (termine) return;
+      termine = true;
+      delete window[callback];
+      script.remove();
+    };
+    window[callback] = data => {
+      nettoyer();
+      onResult(data);
+    };
+    script.onerror = () => {
+      nettoyer();
+      $("state").textContent = "Hors ligne";
+      $("status").textContent = "Impossible de contacter le service. Vérifiez la connexion et le déploiement.";
+      if (requestInProgress) {
+        requestInProgress = false;
+        $("clearBtn").disabled = false;
+      }
+    };
+    const query = new URLSearchParams({...params, key:CLOUD_KEY, callback, _:String(Date.now())});
+    script.src = CLOUD_ENDPOINT + "?" + query.toString();
+    document.head.appendChild(script);
+  }
+
+  function charger() {
+    if (requestInProgress) return;
+    appelerService({action:"list"}, data => {
+      if (!data || data.ok !== true) {
+        $("state").textContent = "Erreur";
+        $("status").textContent = "Impossible de lire l'historique : " + (data && data.error || "réponse invalide");
+        return;
+      }
+      let rows = (Array.isArray(data.rows) ? data.rows : []).map(normaliser);
+      if (rows.length && rows.every(r => r.ts > 0)) rows.sort((a, b) => a.ts - b.ts);
+      rows.forEach((r, i) => r.id = i + 1);
+      history = rows.reverse();
+      $("state").textContent = "Synchronisé";
+      $("status").textContent = "Dernière actualisation : " + new Date().toLocaleTimeString("fr-FR");
+      afficher();
+    });
+  }
+
+  function exporterXLSX() {
+    if (!history.length) {
+      alert("L'historique est vide : rien à exporter.");
+      return;
+    }
+    if (typeof XLSX === "undefined") {
+      alert("La bibliothèque Excel n'a pas pu être chargée. Vérifiez votre connexion Internet puis réessayez.");
+      return;
+    }
+    const rows = [["#", "Date", "Heure", "Nom et prénom", "Classe", "Filière"]];
+    history.slice().reverse().forEach(e => rows.push([e.id, e.date, e.heure, e.nom, e.classe, e.filiere]));
+    const worksheet = XLSX.utils.aoa_to_sheet(rows);
+    worksheet["!cols"] = [{wch:6},{wch:12},{wch:10},{wch:34},{wch:14},{wch:24}];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Présences");
+    XLSX.writeFile(workbook, `historique_presences_${new Date().toISOString().slice(0,10)}.xlsx`);
+  }
+
+  function effacerHistorique() {
+    if (requestInProgress) return;
+    if (!history.length) {
+      alert("L'historique est déjà vide.");
+      return;
+    }
+    const ok = confirm("ATTENTION : cette action supprimera TOUS les passages de la feuille Google Sheets. Le tableau de bord de tous les appareils sera vidé. Cette action est irréversible. Voulez-vous continuer ?");
+    if (!ok) return;
+
+    requestInProgress = true;
+    $("clearBtn").disabled = true;
+    $("status").textContent = "Suppression de l'historique partagé…";
+    appelerService({action:"clear"}, data => {
+      requestInProgress = false;
+      $("clearBtn").disabled = false;
+      if (!data || data.ok !== true) {
+        $("state").textContent = "Erreur";
+        $("status").textContent = "La suppression a échoué : " + (data && data.error || "réponse invalide");
+        return;
+      }
+      history = [];
+      afficher();
+      $("state").textContent = "Historique effacé";
+      $("status").textContent = "Tous les passages partagés ont été supprimés.";
+    });
+  }
+
+  $("search").addEventListener("input", afficher);
+  $("exportBtn").addEventListener("click", exporterXLSX);
+  $("clearBtn").addEventListener("click", effacerHistorique);
+  charger();
+  setInterval(charger, 10000);
+})();
+</script>
+</body>
+</html>
